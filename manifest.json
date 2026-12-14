@@ -1,0 +1,9 @@
+{
+  "name": "Rafiki AI — Msaidizi wa Kiswahili",
+  "short_name": "Rafiki AI",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FAF8F3",
+  "theme_color": "#0F2936",
+  "description": "Msaidizi wako wa Kiswahili kwa biashara, tafsiri ya Kiingereza, na blogu."
+}
