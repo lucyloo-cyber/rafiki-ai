@@ -268,6 +268,8 @@
     let messagesRemaining = 8;
     const maxMessages = 8;
     let isUnlimited = false;
+    let isSending = false;
+    let chatHistory = [];
 
     const dialectLabels = {
       TZ: '🇹🇿 TZ',
@@ -324,6 +326,7 @@
     const heroState = document.getElementById('heroState');
     const chatFeed = document.getElementById('chatFeed');
     const chatInput = document.getElementById('chatInput');
+    const sendBtn = document.getElementById('sendBtn');
     const modeIndicator = document.getElementById('modeIndicator');
     const quotaText = document.getElementById('quotaText');
     const quotaBar = document.getElementById('quotaBar');
@@ -337,6 +340,20 @@
 
     function escapeHtml(str) {
       return str.replace(/[&<>"']/g, m => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
+    }
+
+    function formatMessage(str) {
+      return escapeHtml(str)
+        .replace(/^#{1,3}\s+(.+)$/gm, '<strong>$1</strong>')
+        .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+        .replace(/(^|\n)[*-]\s+/g, '$1• ')
+        .replace(/\n/g, '<br>');
+    }
+
+    function scrollToBottom() {
+      requestAnimationFrame(() => {
+        window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
+      });
     }
 
     function openDrawer() {
@@ -374,6 +391,7 @@
       heroState.classList.remove('hidden');
       chatFeed.classList.add('hidden');
       chatFeed.innerHTML = '';
+      chatHistory = [];
     });
 
     function renderChips() {
@@ -383,6 +401,7 @@
         btn.className = 'flex items-center gap-3 bg-white border border-[#E2DDD0] hover:border-[#059669] rounded-2xl px-4 py-3 text-left text-[14px] font-medium text-[#162328] shadow-xs active:scale-[0.99] transition';
         btn.innerHTML = `<span>${item.icon}</span><span>${item.label}</span>`;
         btn.addEventListener('click', () => {
+          if (isSending) return;
           chatInput.value = item.prompt;
           sendMessage();
         });
@@ -425,6 +444,21 @@
       quotaBar.style.width = `${(messagesRemaining / maxMessages) * 100}%`;
     }
 
+    function appendError(msg) {
+      heroState.classList.add('hidden');
+      chatFeed.classList.remove('hidden');
+
+      const wrapper = document.createElement('div');
+      wrapper.className = 'flex justify-start';
+      wrapper.innerHTML = `
+        <div class="max-w-[92%] bg-[#FEF2F2] border border-[#FECACA] text-[#991B1B] rounded-2xl rounded-bl-sm px-4 py-3 text-[13px] leading-relaxed">
+          ${escapeHtml(msg)}
+        </div>
+      `;
+      chatFeed.appendChild(wrapper);
+      scrollToBottom();
+    }
+
     function appendMessage(role, text) {
       heroState.classList.add('hidden');
       chatFeed.classList.remove('hidden');
@@ -443,7 +477,7 @@
         card.className = 'max-w-[92%] bg-white border border-[#E6E1D6] rounded-2xl rounded-bl-sm px-4 py-3 text-[14px] leading-relaxed shadow-xs';
 
         const body = document.createElement('div');
-        body.innerHTML = escapeHtml(text).replace(/\n/g, '<br>');
+        body.innerHTML = formatMessage(text);
 
         const actions = document.createElement('div');
         actions.className = 'flex items-center gap-2 mt-3 pt-2.5 border-t border-[#F1EDE4] text-[12px] font-medium';
@@ -471,7 +505,7 @@
             return;
           }
           window.speechSynthesis.cancel();
-          const utter = new SpeechSynthesisUtterance(text);
+          const utter = new SpeechSynthesisUtterance(text.replace(/\*\*/g, ''));
           utter.lang = currentDialect === 'KE' ? 'sw-KE' : 'sw-TZ';
           window.speechSynthesis.speak(utter);
         });
@@ -482,10 +516,12 @@
       }
 
       chatFeed.appendChild(wrapper);
-      window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
+      scrollToBottom();
     }
 
     async function sendMessage() {
+      if (isSending) return;
+
       const text = chatInput.value.trim();
       if (!text) return;
 
@@ -494,6 +530,10 @@
         switchView('passes');
         return;
       }
+
+      isSending = true;
+      sendBtn.disabled = true;
+      sendBtn.classList.add('opacity-50', 'cursor-not-allowed');
 
       chatInput.value = '';
       appendMessage('user', text);
@@ -511,7 +551,7 @@
         </div>
       `;
       chatFeed.appendChild(loadingBubble);
-      window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
+      scrollToBottom();
 
       try {
         const res = await fetch('/api/chat', {
@@ -519,6 +559,7 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             message: text,
+            history: chatHistory,
             tone: currentTone,
             dialect: currentDialect
           })
@@ -528,17 +569,36 @@
         loadingBubble.remove();
 
         if (!res.ok || !data.reply) {
-          appendMessage('ai', data?.error || 'Samahani, kumetokea hitilafu. Jaribu tena.');
+          if (!isUnlimited) {
+            messagesRemaining = Math.min(maxMessages, messagesRemaining + 1);
+            updateQuotaUI();
+          }
+          appendError(data?.error || 'Samahani, kumetokea hitilafu. Jaribu tena.');
           return;
         }
+
+        chatHistory.push({ role: 'user', text });
+        chatHistory.push({ role: 'model', text: data.reply });
+        if (chatHistory.length > 20) {
+          chatHistory = chatHistory.slice(-20);
+        }
+
         appendMessage('ai', data.reply);
       } catch (err) {
         loadingBubble.remove();
-        appendMessage('ai', 'Mtandao umekata kidogo. Hakikisha uko mtandaoni kisha jaribu tena.');
+        if (!isUnlimited) {
+          messagesRemaining = Math.min(maxMessages, messagesRemaining + 1);
+          updateQuotaUI();
+        }
+        appendError('Mtandao umekata kidogo. Hakikisha uko mtandaoni kisha jaribu tena.');
+      } finally {
+        isSending = false;
+        sendBtn.disabled = false;
+        sendBtn.classList.remove('opacity-50', 'cursor-not-allowed');
       }
     }
 
-    document.getElementById('sendBtn').addEventListener('click', sendMessage);
+    sendBtn.addEventListener('click', sendMessage);
     chatInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
