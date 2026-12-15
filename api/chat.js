@@ -9,7 +9,7 @@ export default async function handler(req, res) {
   }
 
   try {
-    const { message, tone = 'Sanifu', dialect = 'TZ' } = req.body || {};
+    const { message, history = [], tone = 'Sanifu', dialect = 'TZ' } = req.body || {};
     if (!message || typeof message !== 'string') {
       return res.status(400).json({ error: 'Tafadhali andika ujumbe.' });
     }
@@ -34,48 +34,108 @@ export default async function handler(req, res) {
       dialectRules[dialect] || dialectRules.TZ,
       toneRules[tone] || toneRules.Sanifu,
       'Mtumiaji akiweka maandishi ya Kiingereza, mtafsirie na kumwelewesha kwa Kiswahili rahisi pamoja na mifano.',
-      'Toa majibu mafupi, yaliyoandikwa kwa mpangilio mzuri (tumia namba au nukta pale inapofaa). Usiombe wala kuhifadhi PIN au namba za siri.'
+      'Toa majibu kamili, yaliyoandikwa kwa mpangilio mzuri (tumia namba au nukta pale inapofaa). Usiombe wala kuhifadhi PIN au namba za siri.'
     ].join(' ');
 
-    const model = process.env.GEMINI_MODEL || 'gemini-flash-latest';
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+    const safeHistory = Array.isArray(history)
+      ? history
+          .slice(-10)
+          .filter(
+            (m) =>
+              m &&
+              (m.role === 'user' || m.role === 'model') &&
+              typeof m.text === 'string' &&
+              m.text.trim()
+          )
+          .map((m) => ({
+            role: m.role,
+            parts: [{ text: m.text.trim().slice(0, 3000) }]
+          }))
+      : [];
 
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey
-      },
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [{ text: systemPrompt }]
-        },
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text: cleanMessage }]
-          }
-        ],
-        generationConfig: {
-          temperature: 0.7,
-          maxOutputTokens: 1000
+    const contents = [
+      ...safeHistory,
+      {
+        role: 'user',
+        parts: [{ text: cleanMessage }]
+      }
+    ];
+
+    const modelsToTry = [
+      ...(process.env.GEMINI_MODEL ? [process.env.GEMINI_MODEL] : []),
+      'gemini-2.5-flash',
+      'gemini-2.5-flash-lite'
+    ].filter((m, idx, arr) => arr.indexOf(m) === idx);
+
+    let lastStatus = 500;
+    let lastError = 'Hitilafu ya Gemini API';
+
+    for (const model of modelsToTry) {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+
+      const generationConfig = {
+        temperature: 0.7,
+        maxOutputTokens: 4096
+      };
+
+      if (model.startsWith('gemini-2.5-flash')) {
+        generationConfig.thinkingConfig = { thinkingBudget: 0 };
+      }
+
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 8000);
+
+      try {
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey
+          },
+          signal: controller.signal,
+          body: JSON.stringify({
+            systemInstruction: {
+              parts: [{ text: systemPrompt }]
+            },
+            contents,
+            generationConfig
+          })
+        });
+
+        clearTimeout(timeoutId);
+        const data = await response.json();
+
+        if (response.ok) {
+          const reply =
+            data?.candidates?.[0]?.content?.parts
+              ?.filter((p) => !p.thought && typeof p.text === 'string')
+              .map((p) => p.text)
+              .join('')
+              .trim() || 'Samahani, sikuweza kupata jibu sasa hivi. Jaribu tena.';
+
+          return res.status(200).json({ reply });
         }
-      })
-    });
 
-    const data = await response.json();
+        lastStatus = response.status;
+        lastError = data?.error?.message || lastError;
 
-    if (!response.ok) {
-      return res.status(response.status).json({
-        error: data?.error?.message || 'Hitilafu ya Gemini API'
+        if (![404, 429, 500, 503].includes(response.status)) {
+          break;
+        }
+      } catch (fetchErr) {
+        clearTimeout(timeoutId);
+        lastStatus = 504;
+        lastError = 'Muda wa kusubiri jibu umeisha.';
+      }
+    }
+
+    if (lastStatus === 429 || lastStatus === 503 || lastStatus === 504) {
+      return res.status(lastStatus).json({
+        error: 'Rafiki ana maombi mengi kwa sasa. Tafadhali jaribu tena baada ya sekunde chache.'
       });
     }
 
-    const reply =
-      data?.candidates?.[0]?.content?.parts?.map((p) => p.text).join('') ||
-      'Samahani, sikuweza kupata jibu sasa hivi. Jaribu tena.';
-
-    return res.status(200).json({ reply });
+    return res.status(lastStatus).json({ error: lastError });
   } catch (err) {
     return res.status(500).json({ error: 'Tatizo la mtandao limetokea. Jaribu tena.' });
   }
