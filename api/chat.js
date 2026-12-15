@@ -63,8 +63,9 @@ export default async function handler(req, res) {
 
     const modelsToTry = [
       ...(process.env.GEMINI_MODEL ? [process.env.GEMINI_MODEL] : []),
-      'gemini-2.5-flash',
-      'gemini-2.5-flash-lite'
+      'gemini-3.5-flash-lite',
+      'gemini-3.5-flash',
+      'gemini-flash-latest'
     ].filter((m, idx, arr) => arr.indexOf(m) === idx);
 
     let lastStatus = 500;
@@ -72,15 +73,6 @@ export default async function handler(req, res) {
 
     for (const model of modelsToTry) {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-
-      const generationConfig = {
-        temperature: 0.7,
-        maxOutputTokens: 4096
-      };
-
-      if (model.startsWith('gemini-2.5-flash')) {
-        generationConfig.thinkingConfig = { thinkingBudget: 0 };
-      }
 
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 8000);
@@ -98,7 +90,10 @@ export default async function handler(req, res) {
               parts: [{ text: systemPrompt }]
             },
             contents,
-            generationConfig
+            generationConfig: {
+              temperature: 0.7,
+              maxOutputTokens: 4096
+            }
           })
         });
 
@@ -119,7 +114,7 @@ export default async function handler(req, res) {
         lastStatus = response.status;
         lastError = data?.error?.message || lastError;
 
-        if (![404, 429, 500, 503].includes(response.status)) {
+        if (![400, 404, 429, 500, 503].includes(response.status)) {
           break;
         }
       } catch (fetchErr) {
